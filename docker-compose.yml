@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: veinvision
+      POSTGRES_PASSWORD: veinvision
+      POSTGRES_DB: veinvision
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U veinvision -d veinvision"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://veinvision:veinvision@db:5432/veinvision
+      STORAGE_DIR: /data/storage
+      CORS_ORIGINS: '["http://localhost:8000","http://127.0.0.1:8000"]'
+      APP_ENV: development
+    ports:
+      - "8000:8000"
+    volumes:
+      - object_storage:/data/storage
+
+volumes:
+  postgres_data:
+  object_storage:

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <title>VeinVision AI — Image Acquisition</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <h1>VeinVision AI</h1>
+      </div>
+      <div class="header-meta">
+        <span id="session-badge" class="badge badge-muted">No session</span>
+        <button id="btn-revoke-top" class="btn-link hidden" type="button">Revoke consent</button>
+      </div>
+    </header>
+
+    <main class="app-main">
+      <!-- Global status / alert banner -->
+      <div id="global-alert" class="alert hidden" role="alert" aria-live="polite"></div>
+
+      <!-- STEP 1: Consent Gate (camera MUST NOT start before consent is recorded) -->
+      <section id="view-consent" class="card" aria-labelledby="consent-title">
+        <p class="eyebrow">Step 1 of 3 · Informed Consent</p>
+        <h2 id="consent-title">Forearm Image Capture Consent</h2>
+        <p class="lead">
+          VeinVision AI captures a short burst of standard RGB forearm photos to test the
+          Image Acquisition pipeline (Agent 1).
+        </p>
+
+        <ul class="info-list">
+          <li><strong>Non-clinical tool:</strong> This prototype is for visualization and study only. It is not a medical device and must not be used for diagnosis or venipuncture.</li>
+          <li><strong>What is captured:</strong> 3–5 still photos of your bare forearm plus technical capture metadata (resolution, timestamp, advisory blur/exposure scores, and unreadable settings recorded as <code>null</code>).</li>
+          <li><strong>Privacy &amp; sanitization:</strong> Uploaded photos have EXIF and GPS metadata stripped server-side and orientation normalized before storage.</li>
+          <li><strong>Retention &amp; control:</strong> Images are retained for up to 30 days. You may revoke consent at any time to immediately halt uploads.</li>
+        </ul>
+
+        <label class="consent-check" for="consent-checkbox">
+          <input id="consent-checkbox" type="checkbox" />
+          <span>I understand and consent to capturing and uploading forearm photos for this session.</span>
+        </label>
+
+        <button id="btn-grant-consent" class="btn btn-primary btn-block" type="button" disabled>
+          Grant Consent &amp; Open Camera
+        </button>
+      </section>
+
+      <!-- STEP 2: Camera Capture View -->
+      <section id="view-camera" class="card hidden" aria-labelledby="camera-title">
+        <div class="section-row">
+          <div>
+            <p class="eyebrow">Step 2 of 3 · Rear Camera Capture</p>
+            <h2 id="camera-title">Aim at Bare Forearm</h2>
+          </div>
+          <label class="burst-select-wrap" for="burst-size">
+            <span>Burst</span>
+            <select id="burst-size" aria-label="Number of frames per burst">
+              <option value="3" selected>3 frames</option>
+              <option value="4">4 frames</option>
+              <option value="5">5 frames</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="camera-error" class="alert alert-error hidden" role="alert">
+          <strong id="camera-error-title">Camera unavailable</strong>
+          <p id="camera-error-detail"></p>
+          <div class="alert-actions">
+            <button id="btn-retry-camera" class="btn btn-secondary btn-sm" type="button">Retry Camera</button>
+          </div>
+        </div>
+
+        <div class="viewport-wrap" id="viewport-wrap">
+          <video id="camera-video" playsinline autoplay muted></video>
+          <div class="framing-overlay" aria-hidden="true">
+            <div class="framing-guide">
+              <span class="framing-label">Align bare forearm here (60–90% height)</span>
+            </div>
+          </div>
+          <div id="capture-flash" class="capture-flash" aria-hidden="true"></div>
+          <div id="capture-progress-pill" class="progress-pill hidden" aria-live="polite"></div>
+        </div>
+
+        <p id="camera-capabilities" class="meta-line">Probing camera capabilities…</p>
+
+        <div class="camera-controls">
+          <button id="btn-torch" class="btn btn-secondary" type="button" disabled aria-pressed="false">
+            Torch Off
+          </button>
+          <button id="btn-capture-burst" class="btn btn-primary btn-capture" type="button" disabled>
+            Capture Burst
+          </button>
+          <label class="btn btn-secondary file-btn" for="file-fallback-input">
+            Import Photo
+            <input
+              id="file-fallback-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              capture="environment"
+              multiple
+              class="sr-only"
+            />
+          </label>
+        </div>
+
+        <p class="helper-note">
+          Hold the phone steady under even ambient light. Avoid direct glare or deep shadows.
+          If your browser restricts camera access over HTTP, use <strong>Import Photo</strong> or open via HTTPS.
+        </p>
+      </section>
+
+      <!-- STEP 3: Preview, Recapture & Upload View -->
+      <section id="view-preview" class="card hidden" aria-labelledby="preview-title">
+        <div class="section-row">
+          <div>
+            <p class="eyebrow">Step 3 of 3 · Preview &amp; Upload</p>
+            <h2 id="preview-title">Review Captured Frames</h2>
+          </div>
+          <span id="frame-count-badge" class="badge">0 frames</span>
+        </div>
+
+        <p class="helper-note">
+          Client pre-checks are advisory only — all valid frames in your burst are uploaded so
+          the server remains authoritative. Tap any thumbnail to inspect full preview.
+        </p>
+
+        <div id="preview-grid" class="preview-grid"></div>
+
+        <div class="preview-actions">
+          <button id="btn-recapture-all" class="btn btn-secondary" type="button">
+            Recapture All
+          </button>
+          <button id="btn-add-frame" class="btn btn-secondary" type="button">
+            Retake / Add Frame
+          </button>
+          <button id="btn-upload-burst" class="btn btn-primary" type="button">
+            Upload Burst to Server
+          </button>
+        </div>
+      </section>
+
+      <!-- STEP 4: Upload Progress & Receipt View -->
+      <section id="view-receipt" class="card hidden" aria-labelledby="receipt-title">
+        <p class="eyebrow">Ingestion Status · Agent 1</p>
+        <h2 id="receipt-title">Upload Summary</h2>
+        <p id="receipt-summary" class="lead"></p>
+
+        <dl class="receipt-meta">
+          <div>
+            <dt>Session ID</dt>
+            <dd id="receipt-session-id">—</dd>
+          </div>
+          <div>
+            <dt>Run ID</dt>
+            <dd id="receipt-run-id">—</dd>
+          </div>
+          <div>
+            <dt>Next Pipeline Stage</dt>
+            <dd>Queued (Agents 2–8 not yet implemented)</dd>
+          </div>
+        </dl>
+
+        <div id="receipt-list" class="receipt-list"></div>
+
+        <div class="preview-actions">
+          <button id="btn-retry-failed" class="btn btn-secondary hidden" type="button">
+            Retry Failed Frames
+          </button>
+          <button id="btn-new-capture" class="btn btn-primary" type="button">
+            Capture Another Burst
+          </button>
+          <button id="btn-revoke-bottom" class="btn btn-danger" type="button">
+            Revoke Consent
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>Agent 1 · Image Acquisition v1.0 · Non-clinical prototype</span>
+    </footer>
+  </div>
+
+  <!-- Full-size preview modal -->
+  <div id="preview-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 id="modal-title">Frame Preview</h3>
+        <button id="btn-close-modal" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <img id="modal-image" alt="Full preview of captured forearm frame" />
+      <pre id="modal-meta" class="modal-meta"></pre>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
