@@ -198,7 +198,7 @@ class QualityBurstResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 class FrameMetadata(BaseModel):
-    """Per-frame metadata supplied by Agent 1 (mirrors CaptureRecord fields)."""
+    """Per-frame metadata supplied by Agent 1 (compatible with CaptureRecord)."""
 
     frame_id: str
     captured_at: str = Field(..., description="ISO-8601 UTC timestamp.")
@@ -208,6 +208,36 @@ class FrameMetadata(BaseModel):
         description="Client-side pre-check scores from Agent 1.",
     )
     capture_metadata: dict = Field(default_factory=dict)
+    # Optional authoritative Agent 1 CaptureRecord fields for seamless handoff.
+    storage_key: str | None = Field(default=None, description="Object storage key from Agent 1.")
+    checksum_sha256: str | None = Field(default=None, description="SHA-256 checksum from Agent 1.")
+    width: int | None = Field(default=None, gt=0, description="Reported frame width in pixels.")
+    height: int | None = Field(default=None, gt=0, description="Reported frame height in pixels.")
+    metadata: dict = Field(
+        default_factory=dict,
+        description="Raw metadata dict from Agent 1 CaptureRecord.",
+    )
+
+
+class JsonFrameItem(BaseModel):
+    """Single base64-encoded image entry for POST /quality/assess-json."""
+
+    frame_id: str = Field(..., min_length=1, description="Frame identifier.")
+    data_b64: str = Field(..., min_length=1, description="Base64-encoded image bytes.")
+
+
+class AssessQualityJsonRequest(BaseModel):
+    """Typed request schema for POST /quality/assess-json (dev/test endpoint)."""
+
+    schema_version: str = Field(default="1.0")
+    task_id: str | None = Field(default=None, description="Optional run_id.")
+    session_id: str | None = Field(default=None, description="Optional session_id.")
+    frames: list[JsonFrameItem] = Field(
+        ...,
+        min_length=1,
+        max_length=8,
+        description="1–8 base64-encoded image frames.",
+    )
 
 
 class AssessQualityRequest(BaseModel):

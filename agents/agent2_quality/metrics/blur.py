@@ -43,11 +43,11 @@ def _downscale(gray: np.ndarray, max_dim: int) -> np.ndarray:
 
 def _normalise(variance: float, reject_thr: float, warning_thr: float) -> float:
     """
-    Sigmoid-like normalisation:
-      variance=0           → 0.0
-      variance=warning_thr → ~0.35
-      variance=reject_thr  → ~0.50  (boundary)
-      variance≥3×warn      → ~1.0
+    Sigmoid-like normalisation centred at reject_thr:
+      variance=reject_thr  → 0.50  (boundary)
+      variance=warning_thr → ~0.70 (with defaults 30 / 50)
+      variance≥3×warn      → ~0.99 (sharp)
+      low variance (<reject_thr) → approaches 0
     """
     # Use a logistic curve: f(x) = 1 / (1 + exp(-k*(x - mid)))
     # We want f(reject_thr) ≈ 0.50 → mid = reject_thr

@@ -64,8 +64,15 @@ POST /quality/assess
 Content-Type: multipart/form-data
 
 Form fields:
-  metadata   JSON string — AssessQualityRequest body
-  frames     1–8 image files (JPEG / PNG / HEIC)
+  metadata   JSON string — AssessQualityRequest body (accepts Agent 1 CaptureRecord fields)
+  frames     1–8 image files (JPEG / PNG / WebP / BMP via OpenCV; HEIC requires pillow-heif)
+
+Validation limits:
+  - Max payload per frame: 12 MB (`AGENT2_MAX_FRAME_BYTES`) → HTTP 413 `E_FRAME_TOO_LARGE`
+  - Max image dimension: 8192 px (`AGENT2_MAX_DIMENSION`)
+  - Exact `metadata.frame_metadata` length must match uploaded `frames` count → HTTP 422 `E_QUALITY_VALIDATION`
+  - `schema_version` must match `AGENT2_SCHEMA_VERSION` (`"1.0"`) → HTTP 422 `E_SCHEMA_VERSION_MISMATCH`
+  - All HTTP errors return RFC 7807-style problem bodies (`type`, `title`, `status`, `code`, `detail`, `retryable`)
 
 Response 200 — AssessQualityResponse
 ```
@@ -117,8 +124,10 @@ curl -X POST http://localhost:8002/quality/assess \
 ```
 POST /quality/assess-json
 Content-Type: application/json
+Request schema: AssessQualityJsonRequest (1–8 frames, strict base64 validation)
 
 {
+  "schema_version": "1.0",
   "task_id": "run-1",
   "frames": [
     { "frame_id": "f1", "data_b64": "<base64-encoded image>" }
@@ -200,16 +209,17 @@ agents/agent2_quality/
 python -m pytest tests/agent2/ -v
 ```
 
-All 127 tests should pass.  Tests are fully offline — no real images needed.
+All 160 tests should pass (including `asyncio` and `trio` runs for the new API error tests). Tests are fully offline — no real images needed.
 
 ```
-tests/agent2/test_metrics.py      (40 tests) — per-metric unit tests
-tests/agent2/test_roi.py          (11 tests) — forearm ROI detection
-tests/agent2/test_skin_tone.py    ( 9 tests) — Fitzpatrick estimator
-tests/agent2/test_burst_ranker.py (12 tests) — ranking logic
-tests/agent2/test_verdict.py      (14 tests) — verdict engine + invariants
-tests/agent2/test_contract.py     (21 tests) — Pydantic schema validation
-tests/agent2/test_api.py          (22 tests) — FastAPI integration (ASGI, no network)
+tests/agent2/test_metrics.py               (40 tests) — per-metric unit tests
+tests/agent2/test_roi.py                   (11 tests) — forearm ROI detection
+tests/agent2/test_skin_tone.py             ( 9 tests) — Fitzpatrick estimator
+tests/agent2/test_burst_ranker.py          (12 tests) — ranking logic
+tests/agent2/test_verdict.py               (15 tests) — verdict engine + invariants
+tests/agent2/test_contract.py              (18 tests) — Pydantic schema validation
+tests/agent2/test_api.py                   (22 tests) — FastAPI integration (ASGI, no network)
+tests/agent2/test_validation_and_handoff.py(33 tests) — validation, lighting/skin tones, Agent 1 handoff, RFC 7807 errors
 ```
 
 ---
@@ -226,10 +236,11 @@ graph = StateGraph(RunState)
 graph.add_node("assess_quality", assess_quality_node)
 ```
 
-The node reads `state["captures"]` (list of Agent 1 `CaptureRecord` dicts) and
-`state["_frame_bytes"]` (dict mapping `frame_id → bytes`, injected by the
-ingestion node), and writes `state["quality_reports"]` and
-`state["selected_frame_id"]`.
+The node reads `state["captures"]` (list of Agent 1 `CaptureRecord` dicts), validates
+`state["schema_version"]` when present, propagates `state["run_id"]` as `task_id`, and loads
+bytes from either `state["_frame_bytes"]` (`frame_id → bytes`) or an optional
+`state["_storage"]` adapter exposing `.get(storage_key) -> bytes`. It writes
+`state["quality_reports"]`, `state["selected_frame_id"]`, and appends to `state["errors"]`.
 
 ---
 

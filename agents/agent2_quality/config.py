@@ -9,7 +9,7 @@ Example: AGENT2_BLUR_REJECT_THRESHOLD=80.0
 """
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field
+from pydantic import Field, model_validator
 
 
 class BlurConfig(BaseSettings):
@@ -213,12 +213,27 @@ class Agent2Config(BaseSettings):
     weights: ScoringWeights = Field(default_factory=ScoringWeights)
 
     # Service-level settings
+    max_frame_bytes: int = Field(
+        default=12 * 1024 * 1024,
+        gt=0,
+        description="Maximum accepted raw image payload size in bytes (12 MB default).",
+    )
+    max_dimension: int = Field(
+        default=8192,
+        gt=0,
+        description="Maximum accepted frame width or height in pixels.",
+    )
     service_host: str = Field(default="0.0.0.0", description="Bind host")
     service_port: int = Field(default=8002, description="Bind port")
     log_level: str = Field(default="INFO")
     schema_version: str = Field(default="1.0")
 
     model_config = SettingsConfigDict(env_prefix="AGENT2_", env_file=".env", extra="ignore")
+
+    @model_validator(mode="after")
+    def _validate_weights(self) -> "Agent2Config":
+        self.weights.validate_sum()
+        return self
 
 
 # Singleton — import this everywhere.

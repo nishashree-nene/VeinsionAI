@@ -45,12 +45,52 @@ from agents.agent2_quality.verdict import compute_verdict
 logger = get_logger(__name__)
 
 
-def _decode_image(raw: bytes) -> np.ndarray:
-    """Decode raw bytes into a BGR uint8 numpy array."""
+def validate_image_array(image: np.ndarray, *, max_dimension: int | None = None) -> None:
+    """Validate a decoded image array before metric extraction.
+
+    Raises ValueError with a descriptive message on invalid inputs.
+    """
+    if not isinstance(image, np.ndarray):
+        raise ValueError(f"Expected numpy.ndarray image, got {type(image).__name__}.")
+    if image.size == 0:
+        raise ValueError("Image array is empty.")
+    if image.ndim not in (2, 3):
+        raise ValueError(f"Image must be 2D or 3D array, got shape {image.shape}.")
+    h, w = image.shape[:2]
+    if h <= 0 or w <= 0:
+        raise ValueError(f"Image dimensions must be positive, got {w}x{h}.")
+    if max_dimension is not None and (w > max_dimension or h > max_dimension):
+        raise ValueError(
+            f"Image dimensions {w}x{h} exceed maximum allowed dimension {max_dimension}."
+        )
+    if image.ndim == 3 and image.shape[2] not in (3, 4):
+        raise ValueError(
+            f"3D image must have 3 (BGR) or 4 (BGRA) channels, got {image.shape[2]}."
+        )
+    if image.dtype != np.uint8:
+        raise ValueError(f"Image dtype must be uint8, got {image.dtype}.")
+
+
+def _decode_image(
+    raw: bytes,
+    *,
+    max_frame_bytes: int | None = None,
+    max_dimension: int | None = None,
+) -> np.ndarray:
+    """Validate raw bytes and decode them into a BGR uint8 numpy array."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)) or len(raw) == 0:
+        raise ValueError("Image payload is empty.")
+    if max_frame_bytes is not None and len(raw) > max_frame_bytes:
+        raise ValueError(
+            f"Image payload ({len(raw)} bytes) exceeds max_frame_bytes ({max_frame_bytes})."
+        )
+
     arr = np.frombuffer(raw, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
-        raise ValueError("cv2.imdecode returned None — image bytes may be corrupt.")
+        raise ValueError("Unable to decode image bytes — format unsupported or data corrupt.")
+
+    validate_image_array(img, max_dimension=max_dimension)
     return img
 
 
@@ -79,6 +119,8 @@ def assess_frame(
     """
     from agents.agent2_quality.config import settings as _settings
     cfg = cfg or _settings
+
+    validate_image_array(image, max_dimension=cfg.max_dimension)
 
     extra = {"frame_id": frame_id}
 
@@ -152,6 +194,7 @@ def assess_frame(
 def assess_frames_from_bytes(
     frames: list[tuple[str, bytes]],
     cfg: Agent2Config | None = None,
+    task_id: str | None = None,
 ) -> QualityBurstResult:
     """
     High-level entry point for the FastAPI endpoint and LangGraph node.
@@ -162,6 +205,8 @@ def assess_frames_from_bytes(
         List of (frame_id, raw_image_bytes) pairs.
     cfg:
         Agent2Config; defaults to singleton.
+    task_id:
+        Optional run_id / task_id to propagate into QualityBurstResult.
 
     Returns
     -------
@@ -170,13 +215,17 @@ def assess_frames_from_bytes(
     from agents.agent2_quality.config import settings as _settings
     cfg = cfg or _settings
 
-    task_id = str(uuid.uuid4())
+    effective_task_id = task_id or str(uuid.uuid4())
     errors: list[str] = []
     reports: list[QualityReport] = []
 
     for frame_id, raw in frames:
         try:
-            img = _decode_image(raw)
+            img = _decode_image(
+                raw,
+                max_frame_bytes=cfg.max_frame_bytes,
+                max_dimension=cfg.max_dimension,
+            )
             report = assess_frame(img, frame_id, cfg=cfg)
             reports.append(report)
         except Exception as exc:
@@ -185,7 +234,8 @@ def assess_frames_from_bytes(
 
     if not reports:
         return QualityBurstResult(
-            task_id=task_id,
+            schema_version=cfg.schema_version,
+            task_id=effective_task_id,
             status="error",
             quality_reports=[],
             selected_frame_id=None,
@@ -203,7 +253,8 @@ def assess_frames_from_bytes(
         next_agent = "agent3_enhancement"
 
     return QualityBurstResult(
-        task_id=task_id,
+        schema_version=cfg.schema_version,
+        task_id=effective_task_id,
         status=status,
         quality_reports=ranked_reports,
         selected_frame_id=selected_frame_id,
@@ -221,35 +272,79 @@ def assess_quality_node(state: dict[str, Any]) -> dict[str, Any]:
     LangGraph node: assess_quality.
 
     Reads:
-        state["captures"] — list of CaptureRecord dicts (must include
-        frame_id and storage_key; images are loaded from local path or bytes
-        stored in state["_frame_bytes"] by the ingestion node).
+        state["captures"] — list of Agent 1 CaptureRecord dicts (frame_id,
+            storage_key, checksum_sha256, width, height, captured_at,
+            device_class, prechecks, metadata).
+        state["_frame_bytes"] — optional dict mapping frame_id → raw bytes.
+        state["_storage"] — optional storage adapter exposing `.get(storage_key) -> bytes`.
+        state["run_id"] — optional run identifier propagated as task_id.
+        state["schema_version"] — optional version checked per doc 04 §6.
 
     Writes:
-        state["quality_reports"]   list[QualityReport]
+        state["quality_reports"]   list[dict] (serialised QualityReport)
         state["selected_frame_id"] str | None
-        state["errors"]            list[AgentError] (appended)
-
-    The node is intentionally thin: image loading is the responsibility of
-    the caller (orchestrator injects _frame_bytes into state before calling).
+        state["errors"]            list[dict] (appended)
     """
     from agents.agent2_quality.config import settings as _settings
 
+    existing_errors: list[dict] = list(state.get("errors", []))
+    incoming_version = state.get("schema_version")
+    if incoming_version is not None and incoming_version != _settings.schema_version:
+        return {
+            "quality_reports": [],
+            "selected_frame_id": None,
+            "errors": existing_errors + [
+                {
+                    "agent": "agent2_quality_assessment",
+                    "code": "E_SCHEMA_VERSION_MISMATCH",
+                    "detail": (
+                        f"Unsupported schema_version '{incoming_version}'; "
+                        f"expected '{_settings.schema_version}'."
+                    ),
+                }
+            ],
+        }
+
     captures: list[dict] = state.get("captures", [])
     frame_bytes: dict[str, bytes] = state.get("_frame_bytes", {})
-    existing_errors: list[dict] = state.get("errors", [])
+    storage = state.get("_storage")
 
-    pairs: list[tuple[str, bytes]] = [
-        (cap["frame_id"], frame_bytes[cap["frame_id"]])
-        for cap in captures
-        if cap["frame_id"] in frame_bytes
-    ]
+    pairs: list[tuple[str, bytes]] = []
+    load_errors: list[dict] = []
+    for cap in captures:
+        frame_id = cap.get("frame_id")
+        if not frame_id:
+            load_errors.append(
+                {
+                    "agent": "agent2_quality_assessment",
+                    "code": "E_FRAME_ASSESSMENT",
+                    "detail": "CaptureRecord missing required 'frame_id'.",
+                }
+            )
+            continue
+        if frame_id in frame_bytes:
+            pairs.append((frame_id, frame_bytes[frame_id]))
+        elif storage is not None and cap.get("storage_key"):
+            try:
+                pairs.append((frame_id, storage.get(cap["storage_key"])))
+            except Exception as exc:
+                logger.exception(
+                    "storage_load_failed",
+                    extra={"extra_fields": {"frame_id": frame_id, "storage_key": cap.get("storage_key")}},
+                )
+                load_errors.append(
+                    {
+                        "agent": "agent2_quality_assessment",
+                        "code": "E_FRAME_LOAD_FAILED",
+                        "detail": f"{frame_id}: {exc}",
+                    }
+                )
 
     if not pairs:
         return {
             "quality_reports": [],
             "selected_frame_id": None,
-            "errors": existing_errors + [
+            "errors": existing_errors + load_errors + [
                 {
                     "agent": "agent2_quality_assessment",
                     "code": "E_NO_FRAME_BYTES",
@@ -258,9 +353,13 @@ def assess_quality_node(state: dict[str, Any]) -> dict[str, Any]:
             ],
         }
 
-    result = assess_frames_from_bytes(pairs, cfg=_settings)
+    result = assess_frames_from_bytes(
+        pairs,
+        cfg=_settings,
+        task_id=state.get("run_id"),
+    )
 
-    node_errors = [
+    node_errors = load_errors + [
         {
             "agent": "agent2_quality_assessment",
             "code": "E_FRAME_ASSESSMENT",

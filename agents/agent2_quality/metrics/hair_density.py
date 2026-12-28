@@ -112,7 +112,7 @@ def compute_hair_density(
     mask_small: np.ndarray | None = None
     if roi_mask is not None and roi_mask.any():
         h_s, w_s = small.shape[:2]
-        m = roi_mask.astype(np.uint8) * 255
+        m = (roi_mask > 0).astype(np.uint8) * 255
         mask_small = cv2.resize(m, (w_s, h_s), interpolation=cv2.INTER_NEAREST)
 
     # Apply Gabor bank — take element-wise max across orientations.

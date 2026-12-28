@@ -16,7 +16,7 @@ The mean CrCb of the skin pixels is compared to a table of reference centroids
 derived from published Fitzpatrick skin-tone chrominance studies (Liu et al.
 2020, Kinyanjui et al. 2019).  Nearest-centroid assignment in Euclidean space.
 
-The estimate is explicitly marked as *uncertain* (returns cluster=5) when:
+The estimate is explicitly marked as *uncertain* (returns None) when:
   - Fewer than 500 skin pixels are available.
   - The distance to the nearest centroid exceeds a configured uncertainty radius.
 
